@@ -606,6 +606,28 @@ def test_rate_limit_errors_back_off_from_the_longer_delay(error, no_jitter):
     assert sleeps == [5.0, 10.0, 20.0]
 
 
+def test_bare_429_in_the_message_gets_the_longer_delay(no_jitter):
+    # RuntimeError, not ResourceExhausted: the class name alone would match.
+    error = RuntimeError("429 Resource exhausted. Please try again later.")
+    fn, sleeps = _Flaky(failures=3, error=error), []
+    assert _limited_retry(fn, max_retries=3, sleeps=sleeps) == "ok"
+    assert sleeps == [5.0, 10.0, 20.0]
+
+
+@pytest.mark.parametrize("message, limited", [
+    ("429", True),
+    ("RESOURCE_EXHAUSTED", True),
+    ("ResourceExhausted", True),
+    ("ThrottlingException", True),
+    ("TooManyRequests", True),
+    ("code 14290", False),
+    ("code 4291", False),
+])
+def test_rate_limit_pattern_matches_429_only_as_a_whole_number(message, limited):
+    from utils.retry import is_rate_limited
+    assert is_rate_limited(RuntimeError(message)) is limited
+
+
 def test_other_transient_errors_keep_the_normal_delay(no_jitter):
     fn, sleeps = _Flaky(failures=2), []
     assert _limited_retry(fn, max_retries=3, sleeps=sleeps) == "ok"

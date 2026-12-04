@@ -47,7 +47,7 @@ TERMINAL_ERROR_MARKERS = (
 # needs longer to reset than a dropped connection, so these wait on their own,
 # longer base delay. They are still transient, never terminal.
 _RATE_LIMIT_PATTERN = re.compile(
-    r"429|RESOURCE_EXHAUSTED|ResourceExhausted|Throttling|TooManyRequests"
+    r"(?<!\w)429(?!\w)|RESOURCE_EXHAUSTED|ResourceExhausted|Throttling|TooManyRequests"
 )
 
 
