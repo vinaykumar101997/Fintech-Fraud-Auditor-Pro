@@ -1037,3 +1037,43 @@ What the limit did:
 One run of the development set and few repeats of the known cases, on one model. A finish reason of `MAX_TOKENS` was never observed live, so how Vertex reports a cut-off verdict call is not known. Whether reasoning tokens count against the limit was not measured directly; the rejected answers stopping at 8,183 billed tokens (reasoning included) under a limit of 8,192 is consistent with it. The SAR draft and chat limit was not run live. Total live spend for this follow-up: $0.52 ($0.21 for the development run, $0.31 for the known cases).
 
 A second check was added afterwards because of the finding above: capped replies were billed 8,183 of 8,192 output tokens yet reported finish reason `STOP`, so the `MAX_TOKENS` check alone would not catch them. A reply whose output tokens in the usage metadata (reasoning included) reach 99% of its model's limit (8,111 of 8,192 for review and investigation calls, 32,441 of 32,768 for the SAR draft and chat) now raises the same retryable error, and the review ends ERROR, never CLEAR, in both modes. Those rejected answers already ended ERROR through the parser; the new check covers a capped reply that would parse. It is shown only by offline tests in `tests/test_llm_provider.py`, with no live calls. Not verified live: a capped reply holding plain text rather than a tool call (a cut-off finding or a cut-off text answer), or a capped reply holding a complete verdict, was never observed, so how its usage is reported is assumed to match the rejected answers.
+
+## Live screening run (18 November 2026)
+
+### Setup
+
+One screening worker ran against a local stack: the Java payment service, Kafka, and the worker. The worker reads payment-screening requests and publishes verdicts. Reviews used Gemini 2.5 Flash, and sanctions screening used the 8-entry demo watchlist. Every payment went from the same test sender to the same test receiver. For the sanctions and high-risk groups, the receiver's holder name and country were changed for the duration of those groups and then restored. The run took two sessions, on the evenings of 17 and 18 November local time. It covered 37 test payments in eight groups plus 2 smoke payments, 39 in total.
+
+### Results
+
+| Group | Payments | Verdict | Final status |
+|---|---|---|---|
+| Clean, $25 USD | 10 | 10 CLEAR | 10 processed |
+| Over threshold, $15,000 USD | 3 | 3 CLEAR | 3 failed (insufficient funds on the test account) |
+| Structuring band, $9,500 USD | 3 | 3 FLAG | 3 held |
+| Non-USD, 25 EUR | 3 | 3 FLAG | 3 held |
+| Sanctions match | 3 | 3 FLAG (rule, no model call) | 3 held |
+| High-risk jurisdiction | 3 | 3 FLAG (rule, no model call) | 3 held |
+| Worker down at submission | 3 | 3 CLEAR | 3 held, then processed |
+| Sequential batch with worker restarts | 9 | 9 CLEAR | 9 processed |
+
+No review returned ERROR. The sanctions, jurisdiction, non-USD and structuring results matched the rules. The over-threshold and clean outcomes were decided by the review.
+
+- Latency for payments the model reviewed: the model took a median of 16 s and a p95 of 22 s (n = 32). End-to-end time, from payment creation to verdict, for payments the worker picked up straight away: median 15 s, p95 18 s (n = 20).
+- Cost: $0.19 for 32 model reviews, a mean of $0.006 per review (about 1,800 input and 2,200 output tokens each). Payments decided by a rule cost nothing.
+- The review cleared the $15,000 clean payments, as designed. Crossing the reporting threshold is recorded as a reason but does not by itself make a payment suspicious. The payment service then failed them because the test account lacked the funds, which has nothing to do with screening.
+- Non-USD payments are held because the amount rules apply only to USD. They stay held even when the review text finds nothing suspicious.
+
+### Resilience checks
+
+- **Restart replay:** after a restart, 27 requests were replayed. All 27 were deduplicated and none reached the model. The re-published verdicts were byte-identical, the payment service ignored the duplicates, and the dead-letter topic stayed empty.
+- **Worker with default settings:** a worker started by mistake with default settings re-reviewed six payments that already had verdicts. This cost about $0.04, and those reviews are not in the audit database. One of them returned ERROR. The payment service keeps the first verdict it receives for a payment, so all six kept their original verdicts and none changed state.
+- **Malformed message:** a malformed message carrying an existing payment's key got an ERROR verdict with its own event id. That verdict was stored as a separate verdict row, and the payment stayed held. Duplicates with the same event id are ignored.
+- **Unkeyed message:** a message with no key was skipped.
+- **Worker down:** payments submitted while the worker was stopped stayed held. When the worker came back, they were reviewed and processed.
+- **Crash recovery:** verified by tests only. The live kill check did not show a kill in the middle of a review. Every payment in the batch got exactly one verdict and was processed.
+- **Clock skew:** the clocks of the payment service and the worker host differed by under one second. Because of this, a few end-to-end times are slightly negative or shorter than the model time.
+
+### Limits
+
+The run used one worker, a local stack, one model (Gemini 2.5 Flash), the 8-entry demo watchlist and a small hand-built set of payments. It shows the pipeline behaves correctly end to end. It does not measure how well fraud is detected.
